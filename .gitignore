@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+*.bak
+*.key
+*.pem
+id_ed25519
+backups/
+dist/

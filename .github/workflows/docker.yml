@@ -1,0 +1,128 @@
+name: Docker Build
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+  schedule:
+    - cron: '25 4 * * *'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve upstream release
+        id: upstream
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          source upstream.env
+
+          RELEASE=$(gh api \
+            repos/temandroid/rustdesk-web/releases/latest)
+
+          VERSION=$(jq -r '.tag_name' <<< "$RELEASE")
+
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+          if [[ "$VERSION" == "$WEB_VERSION" ]]; then
+            SHA256="$WEB_SHA256"
+          else
+            URL=$(jq -r \
+              '.assets[] |
+              select(.name == "rustdesk-web.tar.gz.sha256") |
+              .browser_download_url' <<< "$RELEASE")
+
+            test -n "$URL"
+
+            SHA256=$(curl -fsSL "$URL" | awk 'NR==1 {print $1}')
+          fi
+
+          [[ "$SHA256" =~ ^[a-fA-F0-9]{64}$ ]]
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build test image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: rustdesk-web:test
+          build-args: |
+            WEB_VERSION=${{ steps.upstream.outputs.version }}
+            WEB_SHA256=${{ steps.upstream.outputs.sha256 }}
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          docker run -d --name rustdesk-web-test \
+            -p 127.0.0.1:8080:80 \
+            -e RUSTDESK_BACKEND=127.0.0.1 \
+            -e RUSTDESK_ID_SERVER=rustdesk.example.com \
+            -e RUSTDESK_KEY=test-public-key \
+            rustdesk-web:test
+
+          trap 'docker logs rustdesk-web-test; docker rm -f rustdesk-web-test' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/web/index.html >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://127.0.0.1:8080/web/index.html >/dev/null
+          curl -fsS http://127.0.0.1:8080/web/rd-config.js \
+            | grep -q rustdesk.example.com
+
+          docker exec rustdesk-web-test nginx -t
+
+      - name: Build and publish
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          pull: true
+          tags: |
+            ${{ steps.upstream.outputs.image }}:latest
+            ${{ steps.upstream.outputs.image }}:${{ steps.upstream.outputs.version }}
+          build-args: |
+            WEB_VERSION=${{ steps.upstream.outputs.version }}
+            WEB_SHA256=${{ steps.upstream.outputs.sha256 }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

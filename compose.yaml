@@ -1,0 +1,20 @@
+services:
+  rustdesk-web:
+    image: ghcr.io/erazor2k/docker-rustdesk-web:latest
+    container_name: rustdesk-web-native
+    environment:
+      - RUSTDESK_ID_SERVER=${RUSTDESK_ID_SERVER}
+      - RUSTDESK_KEY=${RUSTDESK_KEY}
+      - RUSTDESK_BACKEND=${RUSTDESK_BACKEND:-rustdesk-server}
+      - RUSTDESK_ID_PORT=${RUSTDESK_ID_PORT:-21118}
+      - RUSTDESK_RELAY_PORT=${RUSTDESK_RELAY_PORT:-21119}
+    ports:
+      - "8080:80"
+    networks:
+      - rustdesk-net
+    restart: unless-stopped
+
+networks:
+  rustdesk-net:
+    external: true
+    name: ${RUSTDESK_NETWORK:-rustdesk_rustdesk-net}
