@@ -1,4 +1,4 @@
-FROM alpine:3.22 AS downloader
+FROM alpine:3.25 AS downloader
 
 ARG WEB_VERSION
 ARG WEB_SHA256
